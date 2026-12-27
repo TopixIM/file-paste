@@ -1,7 +1,18 @@
 
-/target
-/dist
-/node_modules
-.shadow-cljs/
-.cpcache/
-.nrepl-port
+.compact-inc.cirru
+.calcit-error.cirru
+
+js-out/
+.calcit/
+compact.cirru
+package.cirru
+node_modules/
+dist/
+build/
+
+yarn-error.log
+
+.DS_Store
+.yarn/*.gz
+.pnp.cjs
+.pnp.loader.mjs

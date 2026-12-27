@@ -1,0 +1,28 @@
+migration m0001_initial {
+  add struct User {
+    id: int
+    username: text
+    nickname: text
+    password_hash: text
+    created_at_ms: int
+  }
+  add struct FileItem {
+    id: int
+    owner_username: text
+    file_name: text
+    mime_type: text
+    file_size: int
+    public_url: text
+    object_key: text
+    note: text
+    created_at_ms: int
+  }
+  add table users: User {
+    key id
+  }
+  add unique index users.username
+  add table files: FileItem {
+    key id
+  }
+  add index files.owner_username
+}

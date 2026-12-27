@@ -1,0 +1,31 @@
+struct User {
+  id: int
+  username: text
+  nickname: text
+  password_hash: text
+  created_at_ms: int
+}
+
+struct FileItem {
+  id: int
+  owner_username: text
+  file_name: text
+  mime_type: text
+  file_size: int
+  public_url: text
+  object_key: text
+  note: text
+  created_at_ms: int
+}
+
+table users: User {
+  key id
+}
+
+table files: FileItem {
+  key id
+}
+
+create unique index users (username)
+
+create index files (owner_username)

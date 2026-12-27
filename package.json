@@ -1,35 +1,21 @@
 {
-  "name": "cumulo-workflow",
-  "version": "0.1.0",
-  "description": "Cumulo Workflow",
-  "main": "index.js",
+  "packageManager": "yarn@4.18.0",
+  "name": "file-paste",
+  "version": "0.2.0",
+  "description": "Instant image & file paste sharing powered by Calcit WASI HTTP, Unionid, Tencent COS presigned upload, and Respo",
   "scripts": {
-    "watch": "shadow-cljs watch client server",
-    "build-cdn": "shadow-cljs clj-run build.main/build-cdn",
-    "build": "shadow-cljs clj-run build.main/build",
-    "page": "shadow-cljs clj-run build.main/page",
-    "up": "yarn build-cdn && tiye-up",
-    "serve": "http-server dist -s",
-    "ln": "cd target && rm -f entry && ln -s ../entry",
-    "prod": "yarn install --production"
+    "compile-page": "calcit calcit.cirru --entry web js",
+    "release-page": "vite build --base=${VITE_BASE_URL:-./}",
+    "watch-page": "calcit calcit.cirru --entry web js --watch",
+    "build-wasi": "calcit calcit.cirru wasi --world http --entry http --emit-path build/"
   },
   "repository": {
     "type": "git",
-    "url": "git@github.com:mvc-works/cumulo-workflow.git"
+    "url": "https://github.com/TopixIM/file-paste.git"
   },
   "author": "jiyinyiyong",
   "license": "MIT",
-  "dependencies": {
-    "md5": "^2.2.1",
-    "randomcolor": "^0.5.4",
-    "shortid": "^2.2.14",
-    "ws": "^7.4.6"
-  },
   "devDependencies": {
-    "feather-icons": "^4.24.0",
-    "http-server": "^0.11.1",
-    "shadow-cljs": "^2.8.45",
-    "source-map-support": "^0.5.13",
-    "url-parse": "^1.5.9"
+    "vite": "^8.2.6"
   }
 }
