@@ -1,0 +1,22 @@
+{
+  "name": "File Paste",
+  "short_name": "File Paste",
+  "display": "standalone",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "background_color": "#f4f6f9",
+  "icons": [
+    {
+      "src": "./file-paste-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./file-paste-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
