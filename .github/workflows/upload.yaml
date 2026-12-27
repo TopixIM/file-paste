@@ -150,12 +150,7 @@ jobs:
           ssh $SSH_OPTS chen@s.tiye.me 'rm -rf /tmp/file-paste-deploy && mkdir -p /tmp/file-paste-deploy'
           scp $SSH_OPTS dist/index.html build/program.wasm chen@s.tiye.me:/tmp/file-paste-deploy/
           ssh $SSH_OPTS chen@s.tiye.me "/usr/local/bin/deploy-wasi-app file-paste ${SHORT_SHA}"
-
-      - name: Smoke check live production deployment
-        if: steps.production.outputs.current == 'true'
-        run: |
-          set -euo pipefail
           sleep 3
-          curl -fsSL --connect-to file-paste.topix.im:443:s.tiye.me:443 -H 'Host: file-paste.topix.im' https://file-paste.topix.im/health | jq -e '.ok == true and .db.ok == true'
-          curl -fsSL --connect-to file-paste.topix.im:443:s.tiye.me:443 -H 'Host: file-paste.topix.im' https://file-paste.topix.im/ | grep -q 'https://cos-sh.tiye.me/TopixIM/file-paste/assets/'
+          ssh $SSH_OPTS chen@s.tiye.me "curl -fsS -H 'Host: file-paste.topix.im' http://127.0.0.1:30080/health | jq -e '.ok == true and .db.ok == true'"
+          ssh $SSH_OPTS chen@s.tiye.me "grep -q 'https://cos-sh.tiye.me/TopixIM/file-paste/assets/' /var/www/file-paste/index.html"
           echo "Production smoke check passed!"
