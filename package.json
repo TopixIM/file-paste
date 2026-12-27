@@ -17,5 +17,8 @@
   "license": "MIT",
   "devDependencies": {
     "vite": "^8.2.6"
+  },
+  "dependencies": {
+    "uqr": "^0.1.3"
   }
 }

@@ -1124,10 +1124,12 @@
                   Route :method (HttpMethod :get) :pattern |/health :handler $ make-health-handler cfg backend
                   Route :method (HttpMethod :post) :pattern |/api/auth/register :handler $ make-register-handler cfg backend
                   Route :method (HttpMethod :post) :pattern |/api/auth/login :handler $ make-login-handler cfg backend
+                  Route :method (HttpMethod :post) :pattern |/api/auth/qr-exchange :handler $ make-qr-exchange-handler cfg backend
                   Route :method (HttpMethod :post) :pattern |/api/auth/logout :handler $ make-logout-handler cfg
                 authed-routes $ wrap-routes ([] auth-mw)
                   []
                     Route :method (HttpMethod :get) :pattern |/api/auth/me :handler $ make-me-handler backend
+                    Route :method (HttpMethod :post) :pattern |/api/auth/qr-token :handler $ make-qr-token-handler cfg
                     Route :method (HttpMethod :get) :pattern |/api/files :handler $ make-list-files-handler cfg backend
                     Route :method (HttpMethod :post) :pattern |/api/files :handler $ make-create-file-handler cfg backend
                     Route :method (HttpMethod :delete) :pattern |/api/files/:id :handler $ make-delete-file-handler backend
@@ -1279,6 +1281,55 @@
                 assert= true $ .starts-with? list-url |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png?q-sign-algorithm=sha1&q-ak=AKIDdemo&
                 assert= (assert-type 201 UInt16) (:status create-resp)
                 assert= true $ .starts-with? create-url |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png?q-sign-algorithm=sha1&q-ak=AKIDdemo&
+              :tags $ #{} :io
+            %{} 'TestEntry (:name |qr-login-issue-exchange-and-invalid-401)
+              :code $ quote $ let
+                  cfg $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None (Some |invite-123) None
+                  now-ms $ app.wasi.http/now-epoch-ms
+                  p-alice $ calcit.web.auth/AuthPrincipal :subject |alice :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 60000) :session-id |s-qr
+                  tok-a $ .unwrap $ calcit.web.auth/sign-jwt-hs256 (:jwt-secret cfg) p-alice
+                  user-row $ {}
+                    |id $ unionid.wire/unid-int 1
+                    |username $ unionid.wire/unid-text |alice
+                    |nickname $ unionid.wire/unid-text |Alice
+                    |password_hash $ unionid.wire/unid-text |phc-dummy
+                    |created_at_ms $ unionid.wire/unid-int now-ms
+                  store $ unionid.mock/with-mock-rows (unionid.mock/empty-mock-store) "|from users\nfilter username == $username\ntake 1" ([]) ([] user-row)
+                  auth-hdrs $ [] (calcit.web.http/make-header |content-type |application/json)
+                    calcit.web.http/make-header |authorization $ str "|Bearer " tok-a
+                  json-hdrs $ [] $ calcit.web.http/make-header |content-type |application/json
+                  body-text $ fn (resp)
+                    fn-type $ Fn HttpResponse $ -> String
+                    match (:body resp)
+                      (:text s) s
+                      _ |
+                  issue-req $ HttpRequest :method (HttpMethod :post) :path |/api/auth/qr-token :headers auth-hdrs :body $ HttpBody :empty
+                  issue-resp $ .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) issue-req
+                  issue-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse $ body-text issue-resp
+                  qr-tok $ .unwrap $ app.wasi.domain/json-req-string issue-obj |token
+                  ttl-sec $ .unwrap $ app.wasi.domain/json-req-number issue-obj |expires_in_seconds
+                  ex-body $ HttpBody :text $ .to-json
+                    JsonValue :object $ {} $ |token (JsonValue :string qr-tok)
+                  ex-req $ HttpRequest :method (HttpMethod :post) :path |/api/auth/qr-exchange :headers json-hdrs :body ex-body
+                  ex-resp $ .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) ex-req
+                  ex-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse $ body-text ex-resp
+                  ex-user $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ .get ex-obj |user
+                  ex-username $ .unwrap $ app.wasi.domain/json-req-string ex-user |username
+                  ex-jwt $ .unwrap $ app.wasi.domain/json-req-string ex-obj |token
+                  bad-body $ HttpBody :text $ .to-json
+                    JsonValue :object $ {} $ |token (JsonValue :string |invalid.token)
+                  bad-req $ HttpRequest :method (HttpMethod :post) :path |/api/auth/qr-exchange :headers json-hdrs :body bad-body
+                  bad-resp $ .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) bad-req
+                assert= (assert-type 200 UInt16) (:status issue-resp)
+                assert= false $ .empty? qr-tok
+                assert= 120 ttl-sec
+                assert= (assert-type 200 UInt16) (:status ex-resp)
+                assert= |alice ex-username
+                assert= false $ .empty? ex-jwt
+                assert= (assert-type 401 UInt16) (:status bad-resp)
               :tags $ #{} :io
         'handle-request $ %{} 'CodeEntry
           :code $ quote $ defn handle-request (req)
@@ -1519,6 +1570,53 @@
                           |content_type $ JsonValue :string $ :content-type signed
           :schema $ quote $ Fn AppConfig
             -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-qr-exchange-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-qr-exchange-handler (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            result-handler $ fn (ctx)
+              fn-type $ Fn WebContext
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  doc $ read-json-body (:request ctx) 16384
+                  obj $ require-json-object doc
+                  token $ json-req-str obj |token
+                  username $ map-err->api-error
+                    verify-qr-login-token (:session-key cfg) token $ now-epoch-ms
+                    fn (msg)
+                      fn-type $ Fn String $ -> ApiError
+                      unauthorized $ str "|invalid or expired QR login token: " msg
+                  user-opt $ unid-res (:request-id ctx)
+                    db-find-user-by-username backend (:request-id ctx) username
+                  user $ option-or-err user-opt $ unauthorized "|user not found"
+                issue-auth-response cfg ctx (assert-type 200 UInt16) user
+          :schema $ quote $ Fn AppConfig UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-qr-token-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-qr-token-handler (cfg)
+            fn-type $ Fn AppConfig $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let
+                  now-ms $ now-epoch-ms
+                  ttl-ms 120000
+                let?
+                    token $ map-err->api-error
+                      issue-qr-login-token (:session-key cfg) (:subject principal) now-ms ttl-ms
+                      fn (msg)
+                        fn-type $ Fn String $ -> ApiError
+                        internal-error $ str "|QR login token error: " msg
+                  Result :ok $ ok-json $ JsonValue :object
+                    {}
+                      |ok $ JsonValue :bool true
+                      |token $ JsonValue :string token
+                      |expires_in_seconds $ JsonValue :number 120
+          :schema $ quote $ Fn AppConfig
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
         'make-register-handler $ %{} 'CodeEntry
           :code $ quote $ defn make-register-handler (cfg backend)
             fn-type $ Fn AppConfig UnidBackend $ ->
@@ -1638,7 +1736,7 @@
           app.wasi.db :refer $ db-create-file db-delete-file db-find-user-by-username db-health db-insert-user db-list-files file-paste-wasi-backend unid-error->api-error
           app.wasi.domain :refer $ FileItemRecord UserRecord file->json normalize-username user->public-json validate-file-name validate-password validate-public-url
           calcit.std.uuid :refer $ uuid-v7!
-          calcit.web.auth :refer $ AuthPrincipal hash-password seal-session sign-jwt-hs256 verify-password verify-shared-secret
+          calcit.web.auth :refer $ AuthPrincipal hash-password issue-qr-login-token seal-session sign-jwt-hs256 verify-password verify-qr-login-token verify-shared-secret
           calcit.web.http :refer $ ApiError CookieSpec SameSite clear-cookie-header created-json error-response forbidden internal-error json-opt-int json-opt-str json-req-int json-req-str json-response map-err->api-error not-found ok-json option-or-err or-bad-request parse-strict-int read-json-body require-json-object set-cookie-header unauthorized with-header
           calcit.web.router :refer $ CorsConfig Route WebContext authed-handler bearer-or-cookie-auth-middleware cors-middleware result-handler route-param security-headers-middleware serve-http wrap-routes
           unionid.client :refer $ UnidBackend
@@ -1681,6 +1779,8 @@
               (:copy-text text label) (handle-copy! text label)
               (:delete-file id) (handle-delete-file! id)
               (:refresh-all) (load-user-data!)
+              (:show-qr-login) (show-qr-login!)
+              (:scan-qr-login) (scan-qr-login!)
               _ $ do
                 reset! *store $ apply-draft-op @*store op
                 render-app!
@@ -1871,7 +1971,7 @@
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.web $ :require
           app.wasi.domain :refer $ AuthUser FileItemRecord HealthInfo PresignInfo
-          app.wasi.web-api :refer $ BrowserFile bind-window-paste! click-file-input! copy-to-clipboard! create-file-record! delete-file! fetch-files! fetch-health! fetch-me! put-file-to-cos! request-presign! submit-auth! submit-logout!
+          app.wasi.web-api :refer $ BrowserFile bind-window-paste! click-file-input! copy-to-clipboard! create-file-record! delete-file! fetch-files! fetch-health! fetch-me! put-file-to-cos! request-presign! scan-qr-login! show-qr-login! submit-auth! submit-logout!
           app.wasi.web-types :refer $ AppStore WebOp apply-draft-op initial-store
           app.wasi.web-ui :refer $ comp-app
           respo.core :refer $ clear-cache! render-with!
@@ -1929,8 +2029,10 @@
             .add-event-listener! $ Fn app.wasi.web-api/BrowserWindow String
               Fn app.wasi.web-api/BrowserClipboardEvent (-> Unit) (:features :io :js-ffi :state)
               -> Unit
+            .show-qr-login! $ Fn app.wasi.web-api/BrowserWindow (-> Unit) (:features :io :js-ffi)
+            .scan-qr-login! $ Fn app.wasi.web-api/BrowserWindow (-> Unit) (:features :io :js-ffi)
           :ffi $ {} (:backend :js) (:kind :external-object)
-            :names $ {} $ :add-event-listener! |addEventListener
+            :names $ {} (:add-event-listener! |addEventListener) (:scan-qr-login! |__topixScanQrLogin) (:show-qr-login! |__topixShowQrLogin)
           :schema $ quote Trait
         'bind-window-paste! $ %{} 'CodeEntry
           :code $ quote $ defn bind-window-paste! (on-file!)
@@ -2222,6 +2324,20 @@
             Fn (Result PresignInfo String) (-> Unit) (:features :io :js-ffi :state)
             -> Unit
             :features :io :js-ffi :state
+        'scan-qr-login! $ %{} 'CodeEntry
+          :code $ quote $ defn scan-qr-login! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi)
+            let
+                win $ js-cast js/window $ quote app.wasi.web-api/BrowserWindow
+              win .scan-qr-login!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi)
+        'show-qr-login! $ %{} 'CodeEntry
+          :code $ quote $ defn show-qr-login! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi)
+            let
+                win $ js-cast js/window $ quote app.wasi.web-api/BrowserWindow
+              win .show-qr-login!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi)
         'submit-auth! $ %{} 'CodeEntry
           :code $ quote $ defn submit-auth! (mode username password invite-code nickname on-done!)
             fn-type $ Fn AuthMode String String String String
@@ -2311,7 +2427,7 @@
           :code $ quote $ defenum TabKind (:files) (:account)
           :schema $ quote EnumDef
         'WebOp $ %{} 'CodeEntry
-          :code $ quote $ defenum WebOp (:set-tab TabKind) (:set-auth-mode AuthMode) (:set-auth-username String) (:set-auth-password String) (:set-auth-invite-code String) (:set-auth-nickname String) (:submit-auth) (:logout) (:set-note-draft String) (:trigger-file-picker) (:copy-text String String) (:delete-file Number) (:refresh-all) (:clear-messages)
+          :code $ quote $ defenum WebOp (:set-tab TabKind) (:set-auth-mode AuthMode) (:set-auth-username String) (:set-auth-password String) (:set-auth-invite-code String) (:set-auth-nickname String) (:submit-auth) (:logout) (:set-note-draft String) (:trigger-file-picker) (:copy-text String String) (:delete-file Number) (:refresh-all) (:clear-messages) (:show-qr-login) (:scan-qr-login)
           :schema $ quote EnumDef
         'apply-draft-op $ %{} 'CodeEntry
           :code $ quote $ defn apply-draft-op (store op)
@@ -2378,6 +2494,10 @@
                         , "| 个文件"
                   div
                     {} $ :class-name |row-wrap
+                    button
+                      {} (:class-name "|btn btn-primary")
+                        :on-click $ on-op $ WebOp :show-qr-login
+                      <> "|手机扫码登录"
                     button
                       {} (:class-name |btn)
                         :on-click $ on-op $ WebOp :refresh-all
@@ -2519,6 +2639,11 @@
                       :disabled $ :auth-busy? store
                       :on-click $ on-op $ WebOp :submit-auth
                     <> $ if (:auth-busy? store) "|处理中..." $ if register? "|注册并进入" "|登录"
+                  button
+                    {} (:class-name |btn)
+                      :disabled $ :auth-busy? store
+                      :on-click $ on-op $ WebOp :scan-qr-login
+                    <> "|扫码登录"
           :schema $ quote $ Fn AppStore (-> Element)
         'comp-banners $ %{} 'CodeEntry
           :code $ quote $ defn comp-banners (store)
