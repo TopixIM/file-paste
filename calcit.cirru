@@ -329,6 +329,30 @@
               , bs $ recur $ append bs 0
           :schema $ quote $ Fn (List Number)
             -> $ List Number
+        'presign-get-url $ %{} 'CodeEntry
+          :code $ quote $ defn presign-get-url (secret-id secret-key bucket region object-key now-sec ttl-sec)
+            fn-type $ Fn String String String String String Number Number $ -> String
+            let
+                host $ str bucket |.cos. region |.myqcloud.com
+                uri-path $ if (.starts-with? object-key |/) object-key $ str |/ object-key
+                start-s $ floor now-sec
+                end-s $ &+ start-s $ floor ttl-sec
+                key-time $ str start-s |; end-s
+                sign-key $ hmac-sha1 secret-key key-time
+                http-string $ str "|get\n" uri-path "|\n\nhost=" host "|\n"
+                string-to-sign $ str "|sha1\n" key-time "|\n" (sha1 http-string) "|\n"
+                signature $ hmac-sha1 sign-key string-to-sign
+              str |https:// host uri-path |?q-sign-algorithm=sha1&q-ak= secret-id |&q-sign-time= key-time |&q-key-time= key-time |&q-header-list=host&q-url-param-list=&q-signature= signature
+          :schema $ quote $ Fn String String String String String Number Number (-> String)
+          :tests $ [] $ %{} 'TestEntry (:name |cos-presign-get-url-structure)
+            :code $ quote $ let
+                url $ app.wasi.cos/presign-get-url |AKIDtest123 |SecretKeyXYZ |tiye-cn-1306748783 |ap-shanghai |file-paste/alice/demo.png 1700000000 86400
+                expected-prefix |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/demo.png?q-sign-algorithm=sha1&q-ak=AKIDtest123&q-sign-time=1700000000;1700086400&q-key-time=1700000000;1700086400&q-header-list=host&q-url-param-list=&q-signature=
+              assert= true $ .starts-with? url expected-prefix
+              assert=
+                &+ (.len expected-prefix) 40
+                .len url
+            :tags $ #{} :pure
         'rotl32 $ %{} 'CodeEntry
           :code $ quote $ defn rotl32 (x n)
             fn-type $ Fn Number Number $ -> Number
@@ -1104,8 +1128,8 @@
                 authed-routes $ wrap-routes ([] auth-mw)
                   []
                     Route :method (HttpMethod :get) :pattern |/api/auth/me :handler $ make-me-handler backend
-                    Route :method (HttpMethod :get) :pattern |/api/files :handler $ make-list-files-handler backend
-                    Route :method (HttpMethod :post) :pattern |/api/files :handler $ make-create-file-handler backend
+                    Route :method (HttpMethod :get) :pattern |/api/files :handler $ make-list-files-handler cfg backend
+                    Route :method (HttpMethod :post) :pattern |/api/files :handler $ make-create-file-handler cfg backend
                     Route :method (HttpMethod :delete) :pattern |/api/files/:id :handler $ make-delete-file-handler backend
                     Route :method (HttpMethod :post) :pattern |/api/uploads/presign :handler $ make-presign-handler cfg
               .concat public-routes authed-routes
@@ -1199,6 +1223,63 @@
                 assert= 0 $ .len b-files
                 assert= (assert-type 404 UInt16) (:status b-del-a)
               :tags $ #{} :io
+            %{} 'TestEntry (:name |cos-signed-get-urls-on-list-and-create)
+              :code $ quote $ let
+                  cos-default $ .unwrap $ app.wasi.config/build-cos-config (Some |AKIDdemo) (Some |SecretKeyDemo) (Some |tiye-cn-1306748783) (Some |ap-shanghai) None None
+                  cfg $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None None (Some cos-default)
+                  now-ms $ app.wasi.http/now-epoch-ms
+                  p-alice $ calcit.web.auth/AuthPrincipal :subject |alice :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 60000) :session-id |s-cos
+                  tok-a $ .unwrap $ calcit.web.auth/sign-jwt-hs256 (:jwt-secret cfg) p-alice
+                  file-row $ {}
+                    |id $ unionid.wire/unid-int 42
+                    |owner_username $ unionid.wire/unid-text |alice
+                    |file_name $ unionid.wire/unid-text |shot.png
+                    |mime_type $ unionid.wire/unid-text |image/png
+                    |file_size $ unionid.wire/unid-int 4096
+                    |public_url $ unionid.wire/unid-text |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png
+                    |object_key $ unionid.wire/unid-text |file-paste/alice/shot.png
+                    |note $ unionid.wire/unid-text |private
+                    |created_at_ms $ unionid.wire/unid-int now-ms
+                  store $ -> (unionid.mock/empty-mock-store)
+                    unionid.mock/with-mock-rows "|from files\nfilter owner_username == $owner\nsort -created_at_ms" ([]) ([] file-row)
+                    unionid.mock/with-mock-rows "|from files\naggregate { max_id = max id }" ([]) ([])
+                    unionid.mock/with-mock-rows "|insert files $row\nreturning" ([]) ([] file-row)
+                  hdrs $ [] (calcit.web.http/make-header |content-type |application/json)
+                    calcit.web.http/make-header |authorization $ str "|Bearer " tok-a
+                  list-req $ HttpRequest :method (HttpMethod :get) :path |/api/files :headers hdrs :body $ HttpBody :empty
+                  list-resp $ .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) list-req
+                  list-text $ match (:body list-resp)
+                    (:text s) s
+                    _ |
+                  list-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse list-text
+                  list-files $ .unwrap $ app.wasi.domain/json-req-array list-obj |files
+                  first-file $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ .first list-files
+                  list-url $ .unwrap $ app.wasi.domain/json-req-string first-file |public_url
+                  create-body $ HttpBody :text $ .to-json
+                    JsonValue :object $ {}
+                      |file_name $ JsonValue :string |shot.png
+                      |mime_type $ JsonValue :string |image/png
+                      |file_size $ JsonValue :number 4096
+                      |public_url $ JsonValue :string |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png
+                      |object_key $ JsonValue :string |file-paste/alice/shot.png
+                      |note $ JsonValue :string |private
+                  create-req $ HttpRequest :method (HttpMethod :post) :path |/api/files :headers hdrs :body create-body
+                  create-resp $ .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) create-req
+                  create-text $ match (:body create-resp)
+                    (:text s) s
+                    _ |
+                  create-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse create-text
+                  created-file $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ .get create-obj |file
+                  create-url $ .unwrap $ app.wasi.domain/json-req-string created-file |public_url
+                assert= (assert-type 200 UInt16) (:status list-resp)
+                assert= true $ .starts-with? list-url |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png?q-sign-algorithm=sha1&q-ak=AKIDdemo&
+                assert= (assert-type 201 UInt16) (:status create-resp)
+                assert= true $ .starts-with? create-url |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/shot.png?q-sign-algorithm=sha1&q-ak=AKIDdemo&
+              :tags $ #{} :io
         'handle-request $ %{} 'CodeEntry
           :code $ quote $ defn handle-request (req)
             fn-type $ Fn HttpRequest
@@ -1251,8 +1332,8 @@
             -> $ Result HttpResponse ApiError
             :features :io
         'make-create-file-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-create-file-handler (backend)
-            fn-type $ Fn UnidBackend $ ->
+          :code $ quote $ defn make-create-file-handler (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ ->
               Fn WebContext (-> HttpResponse) (:features :io)
             authed-handler $ fn (ctx principal)
               fn-type $ Fn WebContext AuthPrincipal
@@ -1271,11 +1352,14 @@
                   note $ json-opt-str obj |note |
                   saved $ unid-res (:request-id ctx)
                     db-create-file backend (:request-id ctx) (:subject principal) file-name mime-type file-size public-url object-key note $ now-epoch-ms
-                Result :ok $ created-json $ JsonValue :object
-                  {}
-                    |ok $ JsonValue :bool true
-                    |file $ file->json saved
-          :schema $ quote $ Fn UnidBackend
+                let
+                    now-sec $ floor $ &/ (now-epoch-ms) 1000
+                    resolved $ resolve-file-url cfg saved now-sec
+                  Result :ok $ created-json $ JsonValue :object
+                    {}
+                      |ok $ JsonValue :bool true
+                      |file $ file->json resolved
+          :schema $ quote $ Fn AppConfig UnidBackend
             -> $ Fn WebContext (-> HttpResponse) (:features :io)
         'make-delete-file-handler $ %{} 'CodeEntry
           :code $ quote $ defn make-delete-file-handler (backend)
@@ -1322,8 +1406,8 @@
           :schema $ quote $ Fn AppConfig UnidBackend
             -> $ Fn WebContext (-> HttpResponse) (:features :io)
         'make-list-files-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-list-files-handler (backend)
-            fn-type $ Fn UnidBackend $ ->
+          :code $ quote $ defn make-list-files-handler (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ ->
               Fn WebContext (-> HttpResponse) (:features :io)
             authed-handler $ fn (ctx principal)
               fn-type $ Fn WebContext AuthPrincipal
@@ -1333,12 +1417,15 @@
                   files $ unid-res (:request-id ctx)
                     db-list-files backend (:request-id ctx) (:subject principal)
                 let
-                    encoded $ .map files file->json
+                    now-sec $ floor $ &/ (now-epoch-ms) 1000
+                    encoded $ .map files $ fn (item)
+                      fn-type $ Fn FileItemRecord $ -> JsonValue
+                      file->json $ resolve-file-url cfg item now-sec
                   Result :ok $ ok-json $ JsonValue :object
                     {}
                       |ok $ JsonValue :bool true
                       |files $ JsonValue :array encoded
-          :schema $ quote $ Fn UnidBackend
+          :schema $ quote $ Fn AppConfig UnidBackend
             -> $ Fn WebContext (-> HttpResponse) (:features :io)
         'make-login-handler $ %{} 'CodeEntry
           :code $ quote $ defn make-login-handler (cfg backend)
@@ -1492,6 +1579,38 @@
             fn-type $ Fn $ -> Unit
             , &unit
           :schema $ quote $ Fn (-> Unit)
+        'resolve-file-url $ %{} 'CodeEntry
+          :code $ quote $ defn resolve-file-url (cfg item now-sec)
+            fn-type $ Fn AppConfig FileItemRecord Number $ -> FileItemRecord
+            if
+              .empty? $ :object-key item
+              , item $ match (:cos cfg)
+                (:none) item
+                (:some cos-cfg)
+                  let
+                      default-origin $ str |https:// (:bucket cos-cfg) |.cos. (:region cos-cfg) |.myqcloud.com
+                    if
+                      = (:public-base-url cos-cfg) default-origin
+                      let
+                          signed-url $ presign-get-url (:secret-id cos-cfg) (:secret-key cos-cfg) (:bucket cos-cfg) (:region cos-cfg) (:object-key item) now-sec 86400
+                        FileItemRecord :id (:id item) :owner-username (:owner-username item) :file-name (:file-name item) :mime-type (:mime-type item) :file-size (:file-size item) :public-url signed-url :object-key (:object-key item) :note (:note item) :created-at-ms $ :created-at-ms item
+                      , item
+          :schema $ quote $ Fn AppConfig FileItemRecord Number (-> FileItemRecord)
+          :tests $ [] $ %{} 'TestEntry (:name |resolve-file-url-presigns-private-cos)
+            :code $ quote $ let
+                item $ app.wasi.domain/FileItemRecord :id 1 :owner-username |alice :file-name |pic.png :mime-type |image/png :file-size 1024 :public-url |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/pic.png :object-key |file-paste/alice/pic.png :note | :created-at-ms 1700000000000
+                cos-default $ .unwrap $ app.wasi.config/build-cos-config (Some |AKIDdemo) (Some |SecretKeyDemo) (Some |tiye-cn-1306748783) (Some |ap-shanghai) None None
+                cos-custom $ .unwrap $ app.wasi.config/build-cos-config (Some |AKIDdemo) (Some |SecretKeyDemo) (Some |tiye-cn-1306748783) (Some |ap-shanghai) (Some |https://cos-sh.tiye.me) None
+                cfg-default $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None None (Some cos-default)
+                cfg-custom $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None None (Some cos-custom)
+                cfg-none $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None None None
+                r-default $ app.wasi.http/resolve-file-url cfg-default item 1700000000
+                r-custom $ app.wasi.http/resolve-file-url cfg-custom item 1700000000
+                r-none $ app.wasi.http/resolve-file-url cfg-none item 1700000000
+              assert= true $ .starts-with? (:public-url r-default) |https://tiye-cn-1306748783.cos.ap-shanghai.myqcloud.com/file-paste/alice/pic.png?q-sign-algorithm=sha1&q-ak=AKIDdemo&q-sign-time=1700000000;1700086400&q-key-time=1700000000;1700086400&q-header-list=host&q-url-param-list=&q-signature=
+              assert= (:public-url item) (:public-url r-custom)
+              assert= (:public-url item) (:public-url r-none)
+            :tags $ #{} :pure
         'service-unavailable-cos $ %{} 'CodeEntry
           :code $ quote $ defn service-unavailable-cos ()
             fn-type $ Fn $ -> ApiError
@@ -1515,9 +1634,9 @@
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.http $ :require
           app.wasi.config :refer $ AppConfig load-app-config
-          app.wasi.cos :refer $ build-presigned-put
+          app.wasi.cos :refer $ build-presigned-put presign-get-url
           app.wasi.db :refer $ db-create-file db-delete-file db-find-user-by-username db-health db-insert-user db-list-files file-paste-wasi-backend unid-error->api-error
-          app.wasi.domain :refer $ UserRecord file->json normalize-username user->public-json validate-file-name validate-password validate-public-url
+          app.wasi.domain :refer $ FileItemRecord UserRecord file->json normalize-username user->public-json validate-file-name validate-password validate-public-url
           calcit.std.uuid :refer $ uuid-v7!
           calcit.web.auth :refer $ AuthPrincipal hash-password seal-session sign-jwt-hs256 verify-password verify-shared-secret
           calcit.web.http :refer $ ApiError CookieSpec SameSite clear-cookie-header created-json error-response forbidden internal-error json-opt-int json-opt-str json-req-int json-req-str json-response map-err->api-error not-found ok-json option-or-err or-bad-request parse-strict-int read-json-body require-json-object set-cookie-header unauthorized with-header
@@ -2475,29 +2594,31 @@
                     span $ {}
                   div
                     {} $ :class-name |file-meta
-                    span
-                      {} $ :class-name |pill
+                    span ({})
                       <> $ format-bytes $ :file-size item
+                    span
+                      {} $ :class-name |file-meta-sep
+                      <> "|·"
                     span ({})
                       <> $ format-time-ms $ :created-at-ms item
                   div
                     {} $ :class-name |file-actions
                     button
-                      {} (:class-name "|btn btn-sm btn-tonal")
+                      {} (:class-name |card-action)
                         :on-click $ on-op $ WebOp :copy-text (:public-url item) "|已复制直链"
                       <> "|复制链接"
                     button
-                      {} (:class-name "|btn btn-sm")
+                      {} (:class-name |card-action)
                         :on-click $ on-op $ WebOp :copy-text md-text "|已复制 Markdown"
-                      <> "|复制 Markdown"
+                      <> |Markdown
                     a
-                      {} (:class-name "|btn btn-sm")
+                      {} (:class-name |card-action)
                         :href $ :public-url item
                         :target |_blank
                         :rel "|noopener noreferrer"
                       <> "|打开"
                     button
-                      {} (:class-name "|btn btn-sm btn-danger")
+                      {} (:class-name "|card-action card-action-danger")
                         :on-click $ on-op $ WebOp :delete-file (:id item)
                       <> "|删除"
           :schema $ quote $ Fn FileItemRecord (-> Element)
