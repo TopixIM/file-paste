@@ -287,7 +287,7 @@ function showQrLoginModal() {
         svgEl.style.display = "block";
       }
 
-      let remaining = Number(data.expires_in_seconds) || 120;
+      let remaining = Number(data.expires_in_sec ?? data.expires_in ?? data.expires_in_seconds) || 120;
       const renderCountdown = () => {
         if (remaining <= 0) {
           stopTimer();
