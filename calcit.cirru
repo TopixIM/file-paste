@@ -2161,6 +2161,7 @@
             :upload-label String
             :error-msg $ Option String
             :ok-msg $ Option String
+            :states StateValue
           :schema $ quote StructDef
         'AuthMode $ %{} 'CodeEntry
           :code $ quote $ defenum AuthMode (:login) (:register)
@@ -2170,6 +2171,7 @@
           :schema $ quote EnumDef
         'WebOp $ %{} 'CodeEntry
           :code $ quote $ defenum WebOp (:set-tab TabKind) (:set-auth-mode AuthMode) (:set-auth-username String) (:set-auth-password String) (:set-auth-invite-code String) (:set-auth-nickname String) (:submit-auth) (:logout) (:set-note-draft String) (:trigger-file-picker) (:copy-text String String) (:delete-file Number) (:refresh-all) (:clear-messages) (:show-qr-login) (:scan-qr-login)
+            :states (List CoordKey) StateValue
           :schema $ quote EnumDef
         'apply-draft-op $ %{} 'CodeEntry
           :code $ quote $ defn apply-draft-op (store op)
@@ -2183,6 +2185,8 @@
               (:set-auth-invite-code s) (.assoc store :auth-invite-code s)
               (:set-auth-nickname s) (.assoc store :auth-nickname s)
               (:set-note-draft s) (.assoc store :note-draft s)
+              (:states cursor next-state)
+                .assoc store :states $ update-state-tree (:states store) cursor next-state
               (:clear-messages)
                 -> store (.assoc :error-msg None) (.assoc :ok-msg None)
               _ store
@@ -2190,16 +2194,23 @@
         'initial-store $ %{} 'CodeEntry
           :code $ quote $ defn initial-store ()
             fn-type $ Fn $ -> AppStore
-            AppStore :loading-session? true :user None :health None :tab (TabKind :files) :auth-mode (AuthMode :login) :auth-username | :auth-password | :auth-invite-code | :auth-nickname | :auth-busy? false :files ([]) :note-draft | :uploading? false :upload-label | :error-msg None :ok-msg None
+            AppStore :loading-session? true :user None :health None :tab (TabKind :files) :auth-mode (AuthMode :login) :auth-username | :auth-password | :auth-invite-code | :auth-nickname | :auth-busy? false :files ([]) :note-draft | :uploading? false :upload-label | :error-msg None :ok-msg None :states $ state-value $ {}
           :schema $ quote $ Fn (-> AppStore)
+        'make-states-op $ %{} 'CodeEntry
+          :code $ quote $ defn make-states-op (cursor next-state)
+            fn-type $ Fn (List CoordKey) StateValue $ -> WebOp
+            WebOp :states cursor next-state
+          :schema $ quote $ Fn (List CoordKey) StateValue (-> WebOp)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.web-types $ :require
           app.wasi.domain :refer $ AuthUser FileItemRecord HealthInfo
+          respo.cursor :refer $ update-state-tree
+          respo.schema :refer $ CoordKey StateValue state-value
     'app.wasi.web-ui $ %{} 'FileEntry
       :defs $ {}
         'build-file-cards-loop $ %{} 'CodeEntry
-          :code $ quote $ defn build-file-cards-loop (files i n acc)
-            fn-type $ Fn (List FileItemRecord) Number Number (List ChildPair)
+          :code $ quote $ defn build-file-cards-loop (states files i n acc)
+            fn-type $ Fn States (List FileItemRecord) Number Number (List ChildPair)
               -> $ List ChildPair
             if (>= i n) acc $ match (.get files i)
               (:none) acc
@@ -2207,9 +2218,11 @@
                 let
                     card $ keyed-element
                       str |file- $ :id item
-                      comp-file-card item
-                  recur files (+ i 1) n $ .append acc card
-          :schema $ quote $ Fn (List FileItemRecord) Number Number (List ChildPair)
+                      comp-file-card
+                        >> states $ :id item
+                        , item
+                  recur states files (+ i 1) n $ .append acc card
+          :schema $ quote $ Fn States (List FileItemRecord) Number Number (List ChildPair)
             -> $ List ChildPair
         'comp-account-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-account-tab (store user)
@@ -2259,34 +2272,37 @@
           :schema $ quote $ Fn AppStore AuthUser (-> Element)
         'comp-app $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-app (store on-file!)
-            if (:loading-session? store)
-              div
-                {} $ :class-name |app-shell
+            let
+                states $ bind-states-op (:states store) make-states-op
+              if (:loading-session? store)
                 div
-                  {} $ :class-name |auth-wrap
+                  {} $ :class-name |app-shell
                   div
-                    {} $ :class-name |card
+                    {} $ :class-name |auth-wrap
                     div
-                      {} $ :class-name |empty-state
-                      <> "|正在加载 File Paste..."
-              match (:user store)
-                (:none)
-                  div
-                    {} $ :class-name |app-shell
-                    comp-auth-panel store
-                (:some user)
-                  div
-                    {} $ :class-name |app-shell
-                    comp-topbar store user
-                    comp-banners store
-                    match (:tab store)
-                      (:files) (comp-files-tab store on-file!)
-                      (:account) (comp-account-tab store user)
-                    comp-mobile-tabbar store
+                      {} $ :class-name |card
+                      div
+                        {} $ :class-name |empty-state
+                        <> "|正在加载 File Paste..."
+                match (:user store)
+                  (:none)
+                    div
+                      {} $ :class-name |app-shell
+                      comp-auth-panel store
+                  (:some user)
+                    div
+                      {} $ :class-name |app-shell
+                      comp-topbar store user
+                      comp-banners store
+                      match (:tab store)
+                        (:files)
+                          comp-files-tab (>> states :files) store on-file!
+                        (:account) (comp-account-tab store user)
+                      comp-mobile-tabbar store
           :schema $ quote $ Fn AppStore
             Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
             -> Component
-            :features :js-ffi
+            :features :js-ffi :state
         'comp-auth-panel $ %{} 'CodeEntry
           :code $ quote $ defn comp-auth-panel (store)
             fn-type $ Fn AppStore $ -> Element
@@ -2425,13 +2441,14 @@
                   span $ {}
           :schema $ quote $ Fn AppStore (-> Element)
         'comp-file-card $ %{} 'CodeEntry
-          :code $ quote $ defn comp-file-card (item)
-            fn-type $ Fn FileItemRecord $ -> Element
+          :code $ quote $ defn comp-file-card (states item)
+            fn-type $ Fn States FileItemRecord $ -> Element
             let
                 image? $ .starts-with? (:mime-type item) |image/
                 md-text $ if image?
                   str |![ (:file-name item) "|](" (:public-url item) "|)"
                   str |[ (:file-name item) "|](" (:public-url item) "|)"
+                confirm-del $ use-toggle (>> states :confirm-del) false
               div
                 {} $ :class-name |file-card
                 div
@@ -2484,14 +2501,42 @@
                         :target |_blank
                         :rel "|noopener noreferrer"
                       <> "|打开"
-                    button
-                      {} (:class-name "|card-action card-action-danger")
-                        :on-click $ on-op $ WebOp :delete-file (:id item)
-                      <> "|删除"
-          :schema $ quote $ Fn FileItemRecord (-> Element)
+                    if (.on? confirm-del)
+                      span
+                        {} $ :style $ {} (:margin-left :auto) (:display :inline-flex) (:gap |6px) (:align-items :center)
+                        button
+                          {} (:class-name "|card-action card-action-danger")
+                            :style $ {} $ :margin-left 0
+                            :on-click $ fn (_e d!)
+                              fn-type $ Fn RespoEvent
+                                Fn WebOp (-> Unit) (:features :io :state)
+                                -> Unit
+                                :features :io :state
+                              .turn-off! confirm-del d!
+                              d! $ WebOp :delete-file $ :id item
+                          <> "|确认删除"
+                        button
+                          {} (:class-name |card-action)
+                            :on-click $ fn (_e d!)
+                              fn-type $ Fn RespoEvent
+                                Fn WebOp (-> Unit) (:features :io :state)
+                                -> Unit
+                                :features :io :state
+                              .turn-off! confirm-del d!
+                          <> "|取消"
+                      button
+                        {} (:class-name "|card-action card-action-danger")
+                          :on-click $ fn (_e d!)
+                            fn-type $ Fn RespoEvent
+                              Fn WebOp (-> Unit) (:features :io :state)
+                              -> Unit
+                              :features :io :state
+                            .turn-on! confirm-del d!
+                        <> "|删除"
+          :schema $ quote $ Fn States FileItemRecord (-> Element)
         'comp-files-tab $ %{} 'CodeEntry
-          :code $ quote $ defn comp-files-tab (store on-file!)
-            fn-type $ Fn AppStore
+          :code $ quote $ defn comp-files-tab (states store on-file!)
+            fn-type $ Fn States AppStore
               Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
               -> Element
             let
@@ -2583,8 +2628,8 @@
                       <> "|还没有上传过文件。试着截一张图，在这里按 Ctrl+V / Cmd+V 吧！"
                   keyed->
                     {} $ :class-name |file-grid
-                    build-file-cards-loop files 0 (.len files) ([])
-          :schema $ quote $ Fn AppStore
+                    build-file-cards-loop states files 0 (.len files) ([])
+          :schema $ quote $ Fn States AppStore
             Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
             -> Element
         'comp-mobile-tabbar $ %{} 'CodeEntry
@@ -2726,6 +2771,7 @@
         quote $ ns app.wasi.web-ui $ :require
           app.wasi.domain :refer $ AuthUser FileItemRecord
           app.wasi.web-api :refer $ BrowserDragEvent BrowserFile extract-file-from-input-target extract-first-file
-          app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp
-          respo.core :refer $ <> a button defcomp div img input keyed-> keyed-element span
-          respo.schema :refer $ ChildPair Component Element RespoEvent
+          app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp make-states-op
+          respo.core :refer $ <> >> a button defcomp div img input keyed-> keyed-element span
+          respo.hooks :refer $ bind-states-op use-toggle
+          respo.schema :refer $ ChildPair Component Element RespoEvent States
