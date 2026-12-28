@@ -686,9 +686,11 @@
               match (execute-backend backend q)
                 (:err err) (Result :err err)
                 (:ok resp)
-                  decode-file-rows-loop (:rows resp) 0
-                    .len $ :rows resp
-                    []
+                  match
+                    map-decode-rows (:rows resp) decode-file-row
+                    (:err msg)
+                      Result :err $ decode-err msg
+                    (:ok items) (Result :ok items)
           :schema $ quote $ Fn UnidBackend String String
             -> $ Result (List FileItemRecord) UnidError
             :features :io
@@ -697,25 +699,6 @@
             fn-type $ Fn String $ -> UnidError
             unid-error |E_DECODE msg
           :schema $ quote $ Fn String (-> UnidError)
-        'decode-file-rows-loop $ %{} 'CodeEntry
-          :code $ quote $ defn decode-file-rows-loop (rows i n acc)
-            fn-type $ Fn
-              List $ Map String UnidValue
-              , Number Number (List FileItemRecord)
-                -> $ Result (List FileItemRecord) UnidError
-            if (>= i n) (Result :ok acc)
-              match (.get rows i)
-                (:none) (Result :ok acc)
-                (:some row)
-                  match (decode-file-row row)
-                    (:err msg)
-                      Result :err $ decode-err msg
-                    (:ok item)
-                      recur rows (+ i 1) n $ append acc item
-          :schema $ quote $ Fn
-            List $ Map String UnidValue
-            , Number Number (List FileItemRecord)
-              -> $ Result (List FileItemRecord) UnidError
         'decode-user-row $ %{} 'CodeEntry
           :code $ quote $ defn decode-user-row (row)
             fn-type $ Fn (Map String UnidValue)
@@ -767,7 +750,7 @@
           unionid.client :refer $ UnidBackend execute-backend health-backend next-id-from-table wasi-backend
           unionid.protocol :refer $ HealthStatus UnidError query-request unid-error with-param with-params
           unionid.wasi :refer $ default-client-config with-bearer-token
-          unionid.wire :refer $ UnidValue row-safe-int row-text unid-int unid-record unid-text
+          unionid.wire :refer $ UnidValue map-decode-rows row-safe-int row-text unid-int unid-record unid-text
     'app.wasi.domain $ %{} 'FileEntry
       :defs $ {}
         'AuthUser $ %{} 'CodeEntry
@@ -2161,7 +2144,7 @@
             :upload-label String
             :error-msg $ Option String
             :ok-msg $ Option String
-            :states StateValue
+            :states States
           :schema $ quote StructDef
         'AuthMode $ %{} 'CodeEntry
           :code $ quote $ defenum AuthMode (:login) (:register)
@@ -2186,7 +2169,7 @@
               (:set-auth-nickname s) (.assoc store :auth-nickname s)
               (:set-note-draft s) (.assoc store :note-draft s)
               (:states cursor next-state)
-                .assoc store :states $ update-state-tree (:states store) cursor next-state
+                .assoc store :states $ update-states-tree (:states store) cursor next-state
               (:clear-messages)
                 -> store (.assoc :error-msg None) (.assoc :ok-msg None)
               _ store
@@ -2194,18 +2177,13 @@
         'initial-store $ %{} 'CodeEntry
           :code $ quote $ defn initial-store ()
             fn-type $ Fn $ -> AppStore
-            AppStore :loading-session? true :user None :health None :tab (TabKind :files) :auth-mode (AuthMode :login) :auth-username | :auth-password | :auth-invite-code | :auth-nickname | :auth-busy? false :files ([]) :note-draft | :uploading? false :upload-label | :error-msg None :ok-msg None :states $ state-value $ {}
+            AppStore :loading-session? true :user None :health None :tab (TabKind :files) :auth-mode (AuthMode :login) :auth-username | :auth-password | :auth-invite-code | :auth-nickname | :auth-busy? false :files ([]) :note-draft | :uploading? false :upload-label | :error-msg None :ok-msg None :states $ empty-states
           :schema $ quote $ Fn (-> AppStore)
-        'make-states-op $ %{} 'CodeEntry
-          :code $ quote $ defn make-states-op (cursor next-state)
-            fn-type $ Fn (List CoordKey) StateValue $ -> WebOp
-            WebOp :states cursor next-state
-          :schema $ quote $ Fn (List CoordKey) StateValue (-> WebOp)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.web-types $ :require
           app.wasi.domain :refer $ AuthUser FileItemRecord HealthInfo
-          respo.cursor :refer $ update-state-tree
-          respo.schema :refer $ CoordKey StateValue state-value
+          respo.cursor :refer $ empty-states update-states-tree
+          respo.schema :refer $ CoordKey StateValue States
     'app.wasi.web-ui $ %{} 'FileEntry
       :defs $ {}
         'build-file-cards-loop $ %{} 'CodeEntry
@@ -2273,7 +2251,8 @@
         'comp-app $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-app (store on-file!)
             let
-                states $ bind-states-op (:states store) make-states-op
+                states $ bind-states-value-op (:states store)
+                  fn (cursor next-state) (WebOp :states cursor next-state)
               if (:loading-session? store)
                 div
                   {} $ :class-name |app-shell
@@ -2302,7 +2281,7 @@
           :schema $ quote $ Fn AppStore
             Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
             -> Component
-            :features :js-ffi :state
+            :features :io :js-ffi :state
         'comp-auth-panel $ %{} 'CodeEntry
           :code $ quote $ defn comp-auth-panel (store)
             fn-type $ Fn AppStore $ -> Element
@@ -2403,6 +2382,24 @@
                       :on-click $ on-op $ WebOp :scan-qr-login
                     <> "|扫码登录"
           :schema $ quote $ Fn AppStore (-> Element)
+        'comp-back-top-btn $ %{} 'CodeEntry
+          :code $ quote $ defn comp-back-top-btn (scroll)
+            fn-type $ Fn S (-> Element) (:generics S)
+              :where $ S Scrollable
+            if (.scrolled? scroll)
+              button
+                {} (:type |button) (:class-name |back-top-btn) (:aria-label "|Back to top")
+                  :on-click $ fn (_e _d!)
+                    fn-type $ Fn RespoEvent
+                      Fn WebOp (-> Unit) (:features :io :state)
+                      -> Unit
+                      :features :io :state
+                    .scroll-to-top! scroll
+                <> "|↑"
+              span $ {} (:aria-hidden |true)
+                :style $ {} $ :display :none
+          :schema $ quote $ Fn S (-> Element) (:generics S)
+            :where $ S Scrollable
         'comp-banners $ %{} 'CodeEntry
           :code $ quote $ defn comp-banners (store)
             fn-type $ Fn AppStore $ -> Element
@@ -2517,21 +2514,11 @@
                           <> "|确认删除"
                         button
                           {} (:class-name |card-action)
-                            :on-click $ fn (_e d!)
-                              fn-type $ Fn RespoEvent
-                                Fn WebOp (-> Unit) (:features :io :state)
-                                -> Unit
-                                :features :io :state
-                              .turn-off! confirm-del d!
+                            :on-click $ on-turn-off-click confirm-del
                           <> "|取消"
                       button
                         {} (:class-name "|card-action card-action-danger")
-                          :on-click $ fn (_e d!)
-                            fn-type $ Fn RespoEvent
-                              Fn WebOp (-> Unit) (:features :io :state)
-                              -> Unit
-                              :features :io :state
-                            .turn-on! confirm-del d!
+                          :on-click $ on-turn-on-click confirm-del
                         <> "|删除"
           :schema $ quote $ Fn States FileItemRecord (-> Element)
         'comp-files-tab $ %{} 'CodeEntry
@@ -2539,8 +2526,11 @@
             fn-type $ Fn States AppStore
               Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
               -> Element
+              :features :io :js-ffi :state
             let
                 files $ :files store
+                scroll $ use-window-scroll (>> states :scroll)
+                  .with-sticky-threshold (scroll-options) 240
               div
                 {} $ :style $ {} (:display :flex) (:flex-direction :column) (:gap |16px)
                 div
@@ -2629,9 +2619,12 @@
                   keyed->
                     {} $ :class-name |file-grid
                     build-file-cards-loop states files 0 (.len files) ([])
+                .ui scroll
+                comp-back-top-btn scroll
           :schema $ quote $ Fn States AppStore
             Fn BrowserFile (-> Unit) (:features :io :js-ffi :state)
             -> Element
+            :features :io :js-ffi :state
         'comp-mobile-tabbar $ %{} 'CodeEntry
           :code $ quote $ defn comp-mobile-tabbar (store)
             fn-type $ Fn AppStore $ -> Element
@@ -2771,7 +2764,7 @@
         quote $ ns app.wasi.web-ui $ :require
           app.wasi.domain :refer $ AuthUser FileItemRecord
           app.wasi.web-api :refer $ BrowserDragEvent BrowserFile extract-file-from-input-target extract-first-file
-          app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp make-states-op
+          app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp
           respo.core :refer $ <> >> a button defcomp div img input keyed-> keyed-element span
-          respo.hooks :refer $ bind-states-op use-toggle
+          respo.hooks :refer $ Scrollable bind-states-value-op on-turn-off-click on-turn-on-click scroll-options use-toggle use-window-scroll
           respo.schema :refer $ ChildPair Component Element RespoEvent States
