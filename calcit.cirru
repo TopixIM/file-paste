@@ -2202,6 +2202,7 @@
                   recur states files (+ i 1) n $ .append acc card
           :schema $ quote $ Fn States (List FileItemRecord) Number Number (List ChildPair)
             -> $ List ChildPair
+            :features :io
         'comp-account-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-account-tab (store user)
             fn-type $ Fn AppStore AuthUser $ -> Element
@@ -2247,7 +2248,7 @@
                   span
                     {} $ :class-name $ if cos-ok? "|pill pill-ok" "|pill pill-warn"
                     <> $ if cos-ok? "|腾讯云 COS 直传：已配置" "|腾讯云 COS 直传：未配置"
-          :schema $ quote $ Fn AppStore AuthUser (-> Element)
+          :schema $ quote $ Fn AppStore AuthUser (-> Element) (:features :io)
         'comp-app $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-app (store on-file!)
             let
@@ -2381,7 +2382,7 @@
                       :disabled $ :auth-busy? store
                       :on-click $ on-op $ WebOp :scan-qr-login
                     <> "|扫码登录"
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-back-top-btn $ %{} 'CodeEntry
           :code $ quote $ defn comp-back-top-btn (scroll)
             fn-type $ Fn S (-> Element) (:generics S)
@@ -2400,6 +2401,7 @@
                 :style $ {} $ :display :none
           :schema $ quote $ Fn S (-> Element) (:generics S)
             :where $ S Scrollable
+            :features :io
         'comp-banners $ %{} 'CodeEntry
           :code $ quote $ defn comp-banners (store)
             fn-type $ Fn AppStore $ -> Element
@@ -2436,7 +2438,7 @@
                     {} $ :class-name "|banner banner-warn"
                     span ({}) (<> "|提示：当前后端尚未配置腾讯云 COS 密钥，上传预签名将返回 503，但列表与认证功能正常。")
                   span $ {}
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-file-card $ %{} 'CodeEntry
           :code $ quote $ defn comp-file-card (states item)
             fn-type $ Fn States FileItemRecord $ -> Element
@@ -2520,7 +2522,7 @@
                         {} (:class-name "|card-action card-action-danger")
                           :on-click $ on-turn-on-click confirm-del
                         <> "|删除"
-          :schema $ quote $ Fn States FileItemRecord (-> Element)
+          :schema $ quote $ Fn States FileItemRecord (-> Element) (:features :io)
         'comp-files-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-files-tab (states store on-file!)
             fn-type $ Fn States AppStore
@@ -2650,7 +2652,7 @@
                     {} $ :class-name |tab-indicator
                     <> "|👤"
                   span ({}) (<> "|账户")
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-topbar $ %{} 'CodeEntry
           :code $ quote $ defn comp-topbar (store user)
             fn-type $ Fn AppStore AuthUser $ -> Element
@@ -2682,7 +2684,7 @@
                       :class-name $ if acct-active? "|nav-btn nav-btn-active" |nav-btn
                       :on-click $ on-op $ WebOp :set-tab (TabKind :account)
                     <> "|账户"
-          :schema $ quote $ Fn AppStore AuthUser (-> Element)
+          :schema $ quote $ Fn AppStore AuthUser (-> Element) (:features :io)
         'format-bytes $ %{} 'CodeEntry
           :code $ quote $ defn format-bytes (n)
             fn-type $ Fn Number $ -> String
